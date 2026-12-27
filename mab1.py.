@@ -1,0 +1,79 @@
+
+import json
+import os
+import time
+import requests
+
+API = "https://api.lynxmetrics.com/v1/bacbo-live"
+KEY = os.environ["LYNX_API_KEY"]
+
+def on_round(r):
+    print(json.dumps(r, ensure_ascii=False))
+
+def listen():
+    last_id = None
+
+    while True:
+        headers = {
+            "x-api-key": KEY,
+            "accept": "text/event-stream"
+        }
+
+        if last_id:
+            headers["last-event-id"] = last_id
+
+        try:
+            with requests.get(
+                API + "/stream",
+                headers=headers,
+                stream=True,
+                timeout=(10, 60)
+            ) as res:
+
+                if res.status_code != 200:
+                    print("HTTP", res.status_code)
+                    time.sleep(10)
+                    continue
+
+                event, data = None, []
+
+                for line in res.iter_lines(
+                    chunk_size=1,
+                    decode_unicode=True
+                ):
+                    if line.startswith("id:"):
+                        last_id = line[3:].strip()
+
+                    elif line.startswith("event:"):
+                        event = line[6:].strip()
+
+                    elif line.startswith("data:"):
+                        data.append(line[5:].strip())
+
+                    elif line == "":
+                        if event and data:
+                            body = json.loads("\n".join(data))
+
+                            if event == "ready":
+                                for r in body.get("missed") or []:
+                                    on_round(r)
+
+                                if body.get("data"):
+                                    last_id = body["data"]["id"]
+
+                            elif event == "round":
+                                on_round(body["data"])
+                                last_id = body["data"]["id"]
+
+                            elif event == "closed":
+                                return
+
+                        event, data = None, []
+
+        except requests.RequestException as error:
+            print("Reconnecting:", error)
+
+        time.sleep(3)
+
+if __name__ == "__main__":
+    listen()
